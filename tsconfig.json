@@ -1,0 +1,58 @@
+import { NextResponse } from 'next/server';
+
+const TEAM_NAMES: Record<string, string> = {
+  ANA:'anaheim-ducks', BOS:'boston-bruins', BUF:'buffalo-sabres', CGY:'calgary-flames',
+  CAR:'carolina-hurricanes', CHI:'chicago-blackhawks', COL:'colorado-avalanche',
+  CBJ:'columbus-blue-jackets', DAL:'dallas-stars', DET:'detroit-red-wings',
+  EDM:'edmonton-oilers', FLA:'florida-panthers', LAK:'los-angeles-kings',
+  MIN:'minnesota-wild', MTL:'montreal-canadiens', NSH:'nashville-predators',
+  NJD:'new-jersey-devils', NYI:'new-york-islanders', NYR:'new-york-rangers',
+  OTT:'ottawa-senators', PHI:'philadelphia-flyers', PIT:'pittsburgh-penguins',
+  SJS:'san-jose-sharks', SEA:'seattle-kraken', STL:'st-louis-blues',
+  TBL:'tampa-bay-lightning', TOR:'toronto-maple-leafs', UTA:'utah-hockey-club',
+  VAN:'vancouver-canucks', VGK:'vegas-golden-knights', WSH:'washington-capitals',
+  WPG:'winnipeg-jets',
+};
+
+export async function GET(_: Request, { params }: { params: { abbrev: string } }) {
+  const teamSlug = TEAM_NAMES[params.abbrev.toUpperCase()];
+  if (!teamSlug) return NextResponse.json({ error: 'Unknown team' }, { status: 404 });
+
+  try {
+    const res = await fetch(
+      `https://www.dailyfaceoff.com/teams/${teamSlug}/line-combinations/`,
+      { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; NHLOracle/1.0)' }, next: { revalidate: 7200 } }
+    );
+    if (!res.ok) throw new Error('DailyFaceoff unavailable');
+    const html = await res.text();
+
+    // Parse simplifié — extraction des noms de joueurs par ligne
+    const lines: any = { forwards: [], defense: [], goalies: [] };
+
+    // Pattern: extraire les lignes depuis les tableaux DailyFaceoff
+    const fwdMatches = html.matchAll(/class="team-line-combination__player[^"]*"[^>]*>\s*<[^>]+>([^<]+)<\/[^>]+>\s*<\/[^>]+>\s*<\/[^>]+>\s*([^<]+)/g);
+    let lineNum = 1, colNum = 0;
+    const positions = ['LW', 'C', 'RW'];
+
+    for (const m of fwdMatches) {
+      const name = m[2]?.trim();
+      if (!name || name.length < 3) continue;
+      if (!lines.forwards[lineNum - 1]) lines.forwards[lineNum - 1] = { line: lineNum, players: [] };
+      lines.forwards[lineNum - 1].players.push({ name, position: positions[colNum % 3] });
+      colNum++;
+      if (colNum % 3 === 0) lineNum++;
+      if (lineNum > 4) break;
+    }
+
+    return NextResponse.json({ abbrev: params.abbrev, lines, source: 'dailyfaceoff', timestamp: new Date().toISOString() });
+  } catch {
+    // Retourner des données de placeholder si DailyFaceoff inaccessible
+    return NextResponse.json({
+      abbrev: params.abbrev,
+      lines: { forwards: [], defense: [], goalies: [] },
+      source: 'unavailable',
+      message: 'DailyFaceoff inaccessible',
+      timestamp: new Date().toISOString(),
+    });
+  }
+}
